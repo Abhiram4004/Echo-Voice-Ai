@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Tuple, Dict, Any
+from typing import Tuple, Dict, Any, Union
 import numpy as np
 import soundfile as sf
 import librosa
@@ -8,7 +8,7 @@ from fastapi import UploadFile, HTTPException
 from app.core.config import settings
 
 
-SUPPORTED_EXTENSIONS = {".wav", ".mp3", ".m4a", ".ogg", ".webm", ".flac"}
+SUPPORTED_EXTENSIONS = {".wav", ".mp3", ".m4a", ".ogg", ".webm", ".flac", ".aac"}
 
 
 def validate_uploaded_audio_file(file: UploadFile) -> str:
@@ -24,15 +24,61 @@ def validate_uploaded_audio_file(file: UploadFile) -> str:
     return ext
 
 
+def load_audio_signal(input_path: Union[str, Path], target_sr: int = 16000) -> Tuple[np.ndarray, int]:
+    """
+    Robust universal audio loader supporting WAV, MP3, M4A, FLAC, OGG, and WebM (Opus/Vorbis).
+    Tries librosa/soundfile first, falls back to PyAV for WebM/Opus without external subprocesses.
+    """
+    in_str = str(input_path)
+
+    # 1. Try standard librosa (soundfile)
+    try:
+        y, sr = librosa.load(in_str, sr=target_sr, mono=True)
+        return y, sr
+    except Exception:
+        pass
+
+    # 2. Try PyAV (Universal decoder for WebM, Opus, MP4, AAC, etc.)
+    try:
+        import av
+        container = av.open(in_str)
+        audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+        if audio_stream is not None:
+            resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sr)
+            frames = []
+            for frame in container.decode(audio_stream):
+                for rf in resampler.resample(frame):
+                    frames.append(rf.to_ndarray())
+            if len(frames) > 0:
+                y = np.concatenate(frames, axis=1).squeeze().astype(np.float32)
+                return y, target_sr
+    except Exception:
+        pass
+
+    # 3. Try torchaudio as fallback
+    try:
+        import torch
+        import torchaudio
+        waveform, sr = torchaudio.load(in_str)
+        if waveform.shape[0] > 1:
+            waveform = torch.mean(waveform, dim=0, keepdim=True)
+        if sr != target_sr:
+            resampler = torchaudio.transforms.Resample(orig_freq=sr, new_freq=target_sr)
+            waveform = resampler(waveform)
+        y = waveform.squeeze().cpu().numpy().astype(np.float32)
+        return y, target_sr
+    except Exception:
+        pass
+
+    raise ValueError(f"Failed to decode audio file. Ensure it is a valid audio recording (WAV, MP3, M4A, OGG, WebM).")
+
+
 def load_and_normalize_audio(input_path: Path, target_sr: int = 16000) -> Tuple[np.ndarray, int]:
     """
     Loads audio, converts to mono, resamples to target_sr, and normalizes amplitude.
-    Handles clipping detection and silence validation.
+    Handles clipping detection, silence validation, and VAD trimming.
     """
-    try:
-        y, sr = librosa.load(str(input_path), sr=target_sr, mono=True)
-    except Exception as e:
-        raise ValueError(f"Failed to decode audio file. Ensure it is a valid audio recording: {str(e)}")
+    y, sr = load_audio_signal(input_path, target_sr=target_sr)
         
     duration = len(y) / sr
     if duration < 0.5:
@@ -44,7 +90,7 @@ def load_and_normalize_audio(input_path: Path, target_sr: int = 16000) -> Tuple[
     # Check for complete silence or no-speech
     rms = librosa.feature.rms(y=y)[0]
     mean_rms = float(np.mean(rms))
-    if mean_rms < 0.001:
+    if mean_rms < 0.0005:
         raise ValueError("The audio file appears to be completely silent. Please speak clearly into the microphone.")
 
     # Voice Activity Detection (VAD) via energy gating
@@ -57,8 +103,10 @@ def load_and_normalize_audio(input_path: Path, target_sr: int = 16000) -> Tuple[
     # Check clipping
     max_val = np.max(np.abs(y_trimmed))
     if max_val > 0.999:
+        # Normalize to prevent distortion
         y_trimmed = y_trimmed / (max_val + 1e-6) * 0.95
     elif max_val > 0.05:
+        # Standard peak normalization
         y_trimmed = y_trimmed / (max_val + 1e-6) * 0.90
 
     return y_trimmed, sr

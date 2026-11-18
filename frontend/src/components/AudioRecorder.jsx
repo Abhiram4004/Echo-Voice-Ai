@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Square, Upload, Play, Pause, Trash2, ShieldAlert, Volume2, Info } from 'lucide-react';
+import { Mic, Square, Upload, Play, Pause, Trash2, ShieldAlert, Volume2, Info, Loader2 } from 'lucide-react';
+import { convertBlobToWav } from '../utils/audioEncoder';
 
 export default function AudioRecorder({
   audioFile,
@@ -68,11 +69,21 @@ export default function AudioRecorder({
         }
       };
 
-      mediaRecorder.onstop = () => {
+      mediaRecorder.onstop = async () => {
         const mime = mediaRecorder.mimeType || 'audio/webm';
-        const blob = new Blob(audioChunksRef.current, { type: mime });
-        const file = new File([blob], `mic_recording_${Date.now()}.webm`, { type: mime });
-        onAudioSelected(file, blob);
+        const rawBlob = new Blob(audioChunksRef.current, { type: mime });
+        
+        try {
+          // Convert browser WebM audio to standard 16kHz PCM WAV
+          const wavBlob = await convertBlobToWav(rawBlob, 16000);
+          const wavFile = new File([wavBlob], `mic_recording_${Date.now()}.wav`, { type: 'audio/wav' });
+          onAudioSelected(wavFile, wavBlob);
+        } catch (convErr) {
+          console.warn('WAV conversion fallback to raw blob:', convErr);
+          const fallbackFile = new File([rawBlob], `mic_recording_${Date.now()}.webm`, { type: mime });
+          onAudioSelected(fallbackFile, rawBlob);
+        }
+
         // Stop audio tracks
         stream.getTracks().forEach((track) => track.stop());
       };

@@ -36,6 +36,7 @@ def transcribe_english_speech(audio_path: Union[str, Path]) -> Dict[str, Any]:
     import librosa
 
     if isinstance(audio_path, (str, Path)):
+        from app.services.audio_processing import load_audio_signal
         try:
             audio_array, sr = sf.read(str(audio_path), dtype="float32")
             if len(audio_array.shape) > 1:
@@ -43,7 +44,7 @@ def transcribe_english_speech(audio_path: Union[str, Path]) -> Dict[str, Any]:
             if sr != 16000:
                 audio_array = librosa.resample(audio_array, orig_sr=sr, target_sr=16000)
         except Exception:
-            audio_array, _ = librosa.load(str(audio_path), sr=16000, mono=True)
+            audio_array, _ = load_audio_signal(str(audio_path), target_sr=16000)
     else:
         audio_array = audio_path
 
