@@ -1,0 +1,57 @@
+# Python
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+.eslintcache
+
+# Environment variables and secrets
+.env
+.env.local
+*.env
+
+# Audio / Temp / Artifacts
+temp_audio/
+uploads/
+output/
+backend/temp_audio/
+backend/uploads/
+backend/output/
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.zip
+
+# Deep Learning checkpoints & datasets
+models/
+backend/models/
+checkpoints/
+*.pt
+*.pth
+*.onnx
+*.h5
+*.keras
+*.npz
+speechbrain_ecapa/
+data/
+datasets/
+backend/data/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
