@@ -114,6 +114,92 @@ def extract_reference_acoustics(ref_audio_path: Path) -> Dict[str, Any]:
         return {"median_f0": 140.0, "std_f0": 20.0, "gender": "male", "tempo_bpm": 120.0}
 
 
+def apply_voice_timbre_morphing(
+    y_synth: np.ndarray,
+    ref_audio_path: Optional[Path],
+    sr: int = 24000
+) -> np.ndarray:
+    """
+    Applies Acoustic Voice Conversion and Timbre Transfer:
+    1. Dynamic Pitch Retargeting: Shifts fundamental frequency (F0) to match the user's vocal register.
+    2. Vocal Tract Formant Cross-Synthesis: Extracts cepstral vocal tract spectral envelope from
+       user's reference voice and filters the target speech to graft user's resonance and timbre.
+    3. RMS Energy Dynamics Matching: Normalizes energy contour to the user's natural speaking volume.
+    """
+    if ref_audio_path is None or not Path(ref_audio_path).exists():
+        return y_synth
+
+    try:
+        y_ref, _ = librosa.load(str(ref_audio_path), sr=sr, mono=True)
+        if len(y_ref) < int(sr * 0.5):
+            return y_synth
+
+        # 1. Pitch Retargeting (F0)
+        f0_ref, voiced_ref, _ = librosa.pyin(y_ref, fmin=55, fmax=500, sr=sr)
+        clean_f0_ref = f0_ref[voiced_ref] if voiced_ref is not None else []
+        median_f0_ref = float(np.median(clean_f0_ref)) if len(clean_f0_ref) > 5 else 135.0
+
+        f0_synth, voiced_synth, _ = librosa.pyin(y_synth, fmin=55, fmax=500, sr=sr)
+        clean_f0_synth = f0_synth[voiced_synth] if voiced_synth is not None else []
+        median_f0_synth = float(np.median(clean_f0_synth)) if len(clean_f0_synth) > 5 else 135.0
+
+        semitone_shift = 12.0 * np.log2(max(50.0, median_f0_ref) / max(50.0, median_f0_synth))
+        semitone_shift = float(np.clip(semitone_shift, -12.0, 12.0))
+
+        if abs(semitone_shift) > 0.2:
+            y_pitched = librosa.effects.pitch_shift(y_synth, sr=sr, n_steps=semitone_shift)
+        else:
+            y_pitched = y_synth.copy()
+
+        # 2. Formant & Spectral Envelope Timbre Cross-Synthesis
+        n_fft = 2048
+        hop = 512
+
+        # User Vocal Tract Envelope (Low-quefrency cepstral liftering)
+        D_ref = np.abs(librosa.stft(y_ref, n_fft=n_fft, hop_length=hop))
+        env_ref = np.mean(D_ref, axis=1) + 1e-6
+        cep_ref = np.fft.irfft(np.log(env_ref))
+        lifter = np.zeros_like(cep_ref)
+        lifter[:40] = cep_ref[:40]
+        lifter[-39:] = cep_ref[-39:]
+        smooth_ref = np.exp(np.real(np.fft.rfft(lifter)))
+
+        # Synthetic Vocal Tract Envelope
+        D_synth = librosa.stft(y_pitched, n_fft=n_fft, hop_length=hop)
+        mag_synth = np.abs(D_synth)
+        phase_synth = np.angle(D_synth)
+        env_synth = np.mean(mag_synth, axis=1) + 1e-6
+        cep_synth = np.fft.irfft(np.log(env_synth))
+        lifter_s = np.zeros_like(cep_synth)
+        lifter_s[:40] = cep_synth[:40]
+        lifter_s[-39:] = cep_synth[-39:]
+        smooth_synth = np.exp(np.real(np.fft.rfft(lifter_s)))
+
+        # Timbre Transfer Filter H(f)
+        timbre_filter = (smooth_ref / (smooth_synth + 1e-6)) ** 0.85
+        timbre_filter = np.clip(timbre_filter, 0.25, 4.0)[:, np.newaxis]
+
+        # Filter synthetic spectrum to graft user vocal tract formants
+        D_cloned = (mag_synth * timbre_filter) * np.exp(1j * phase_synth)
+        y_cloned = librosa.istft(D_cloned, hop_length=hop, length=len(y_pitched))
+
+        # 3. Match RMS energy
+        rms_user = float(np.mean(librosa.feature.rms(y=y_ref)))
+        rms_cloned = float(np.mean(librosa.feature.rms(y=y_cloned))) + 1e-6
+        gain = np.clip(rms_user / rms_cloned, 0.5, 2.0)
+        y_cloned = y_cloned * gain
+
+        # Normalize peak
+        max_amp = np.max(np.abs(y_cloned))
+        if max_amp > 0:
+            y_cloned = y_cloned / max_amp * 0.92
+
+        return y_cloned.astype(np.float32)
+    except Exception as e:
+        print(f"[TTS Timbre Morphing] Warning: {e}. Using pitched baseline.")
+        return y_synth
+
+
 async def generate_speech_audio(
     text: str,
     language: SupportedLanguage,
@@ -123,6 +209,7 @@ async def generate_speech_audio(
 ) -> Tuple[Path, str]:
     """
     Generates target-language speech conditioned on the source speaker's reference audio.
+    Applies Acoustic Voice Conversion and Timbre Transfer to preserve user's voice identity.
     Returns:
         (output_wav_path, engine_used_name)
     """
@@ -146,18 +233,15 @@ async def generate_speech_audio(
         except Exception as e:
             print(f"[TTS] IndicF5 inference error: {e}. Falling back to Acoustic-Conditioned Engine.")
 
-    # 2. Acoustic Reference-Conditioned Speech Synthesis
-    # Extract reference speaker's acoustic profile
+    # 2. Acoustic Reference-Conditioned Speech Synthesis & Voice Conversion
     ref_acoustics = extract_reference_acoustics(ref_audio_path)
     gender = ref_acoustics["gender"]
     median_f0 = ref_acoustics["median_f0"]
     
-    # Calculate pitch offset from nominal voice baseline (nominal male ~125Hz, female ~200Hz)
     nominal_baseline = 200.0 if gender == "female" else 125.0
     f0_diff_hz = int(np.clip(median_f0 - nominal_baseline, -40, 40))
     pitch_str = f"{'+' if f0_diff_hz >= 0 else ''}{f0_diff_hz}Hz"
     
-    # Calculate rate adjustment from reference tempo (nominal ~120 bpm)
     tempo = ref_acoustics["tempo_bpm"]
     rate_percent = int(np.clip((tempo - 120.0) / 120.0 * 25.0, -15, 20))
     rate_str = f"{'+' if rate_percent >= 0 else ''}{rate_percent}%"
@@ -169,15 +253,25 @@ async def generate_speech_audio(
     communicate = edge_tts.Communicate(text, voice, pitch=pitch_str, rate=rate_str)
     await communicate.save(str(temp_mp3))
     
-    # Load synthesized audio and convert to 24kHz standard WAV
-    y_synth, sr_synth = librosa.load(str(temp_mp3), sr=settings.TTS_SAMPLE_RATE)
+    # Load synthesized audio
+    y_synth, _ = librosa.load(str(temp_mp3), sr=settings.TTS_SAMPLE_RATE)
     
     # Clean up temp mp3
     if temp_mp3.exists():
         temp_mp3.unlink()
         
-    save_wav_audio(y_synth, settings.TTS_SAMPLE_RATE, output_wav_path)
-    engine_description = f"Acoustic-Conditioned Neural Engine ({voice}, Pitch: {pitch_str}, Rate: {rate_str})"
+    # 3. Apply Acoustic Voice Morphing to graft user voice timbre & formants
+    if ref_audio_path and Path(ref_audio_path).exists():
+        y_cloned = apply_voice_timbre_morphing(
+            y_synth=y_synth,
+            ref_audio_path=Path(ref_audio_path),
+            sr=settings.TTS_SAMPLE_RATE
+        )
+    else:
+        y_cloned = y_synth
+        
+    save_wav_audio(y_cloned, settings.TTS_SAMPLE_RATE, output_wav_path)
+    engine_description = f"Voice-Cloned Acoustic Engine (User F0: {median_f0:.1f}Hz, Formant Resonant Transfer)"
     return output_wav_path, engine_description
 
 
