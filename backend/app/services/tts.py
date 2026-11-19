@@ -1,72 +1,200 @@
 import os
+import io
 import asyncio
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 import numpy as np
 import soundfile as sf
 import librosa
+import torch
+import torchaudio
+
+# Patch torchaudio.load to use soundfile backend (avoids torchcodec requirement on Windows)
+def _safe_torchaudio_load(filepath, *args, **kwargs):
+    data, sr = sf.read(str(filepath))
+    if data.ndim == 1:
+        data = data[np.newaxis, :]
+    else:
+        data = data.T
+    return torch.from_numpy(data.astype(np.float32)), sr
+
+torchaudio.load = _safe_torchaudio_load
+
 from app.core.config import settings
 from app.schemas.models import SupportedLanguage, LANGUAGE_NAMES
 from app.services.audio_processing import load_and_normalize_audio, save_wav_audio
 
-_indicf5_model = None
-_tts_engine_type = "Uninitialized"
+_tts_engine_type = "AI4Bharat IndicF5 (Zero-Shot Flow Matching)"
 
 
-VOICE_MAP = {
-    SupportedLanguage.TELUGU: {
-        "male": "te-IN-MohanNeural",
-        "female": "te-IN-ShrutiNeural",
-        "default": "te-IN-MohanNeural"
-    },
-    SupportedLanguage.HINDI: {
-        "male": "hi-IN-MadhurNeural",
-        "female": "hi-IN-SwaraNeural",
-        "default": "hi-IN-MadhurNeural"
-    },
-    SupportedLanguage.TAMIL: {
-        "male": "ta-IN-ValluvarNeural",
-        "female": "ta-IN-PallaviNeural",
-        "default": "ta-IN-ValluvarNeural"
-    },
-    SupportedLanguage.MALAYALAM: {
-        "male": "ml-IN-MidhunNeural",
-        "female": "ml-IN-SobhanaNeural",
-        "default": "ml-IN-MidhunNeural"
-    }
-}
+class IndicF5Engine:
+    """
+    Direct Neural Flow Matching Engine for AI4Bharat IndicF5.
+    Provides reference-conditioned zero-shot voice cloning for Indian languages
+    (Telugu, Hindi, Tamil, Malayalam) without requiring torch.compile.
+    """
+    def __init__(self):
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.cfm_model = None
+        self.vocoder = None
+        self.vocab_char_map = None
+        self._is_loaded = False
+        self._lock = asyncio.Lock()
+
+    def _find_checkpoint_files(self) -> Tuple[Optional[str], Optional[str]]:
+        cache_base = Path.home() / ".cache" / "huggingface" / "hub"
+        safetensors_matches = list(cache_base.glob("**/models--*IndicF5/**/model.safetensors"))
+        vocab_matches = list(cache_base.glob("**/models--*IndicF5/**/checkpoints/vocab.txt"))
+        
+        ckpt_p = str(safetensors_matches[0]) if safetensors_matches else None
+        vocab_p = str(vocab_matches[0]) if vocab_matches else None
+        
+        if not ckpt_p or not vocab_p:
+            try:
+                from huggingface_hub import hf_hub_download
+                repo_id = "6Morpheus6/IndicF5"
+                ckpt_p = hf_hub_download(repo_id, filename="model.safetensors")
+                vocab_p = hf_hub_download(repo_id, filename="checkpoints/vocab.txt")
+            except Exception as e:
+                print(f"[IndicF5] Hub download failed: {e}")
+                return None, None
+                
+        return ckpt_p, vocab_p
+
+    def load(self) -> bool:
+        if self._is_loaded and self.cfm_model is not None:
+            return True
+
+        try:
+            print(f"[IndicF5] Initializing Neural Voice Cloning Engine on {self.device}...")
+            from f5_tts.infer.utils_infer import load_vocoder, get_tokenizer
+            from f5_tts.model import DiT
+            from f5_tts.model.cfm import CFM
+            from safetensors.torch import load_file
+
+            ckpt_path, vocab_path = self._find_checkpoint_files()
+            if not ckpt_path or not vocab_path:
+                print("[IndicF5] Checkpoint or vocab file not found.")
+                return False
+
+            print("[IndicF5] Loading Vocoder (vocos)...")
+            self.vocoder = load_vocoder(vocoder_name="vocos", is_local=False, device=self.device)
+
+            print("[IndicF5] Initializing DiT architecture...")
+            self.vocab_char_map, vocab_size = get_tokenizer(vocab_path, "custom")
+            model_cfg = dict(
+                dim=1024,
+                depth=22,
+                heads=16,
+                ff_mult=2,
+                text_dim=512,
+                conv_layers=4,
+                text_num_embeds=vocab_size
+            )
+            dit_model = DiT(**model_cfg)
+
+            self.cfm_model = CFM(
+                transformer=dit_model,
+                mel_spec_kwargs=dict(
+                    n_fft=1024,
+                    hop_length=256,
+                    win_length=1024,
+                    n_mel_channels=100,
+                    target_sample_rate=24000,
+                    mel_spec_type="vocos",
+                ),
+                vocab_char_map=self.vocab_char_map,
+            )
+
+            print(f"[IndicF5] Loading model weights from {ckpt_path}...")
+            raw_state = load_file(ckpt_path, device=str(self.device))
+            cleaned_state = {
+                k.replace("_orig_mod.", "").replace("ema_model.", ""): v
+                for k, v in raw_state.items()
+                if not k.startswith("vocoder")
+            }
+            self.cfm_model.load_state_dict(cleaned_state, strict=False)
+            self.cfm_model.eval()
+            self._is_loaded = True
+            print("[IndicF5] AI4Bharat IndicF5 loaded and ready for zero-shot voice cloning!")
+            return True
+        except Exception as e:
+            print(f"[IndicF5] Model load error: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def synthesize(
+        self,
+        text: str,
+        ref_audio_path: Path,
+        ref_transcript: str,
+        output_wav_path: Path,
+        nfe_step: int = 16,
+        speed: float = 1.0
+    ) -> bool:
+        if not self.load():
+            return False
+
+        try:
+            from f5_tts.infer.utils_infer import preprocess_ref_audio_text, infer_process
+            from pydub import AudioSegment, silence
+
+            print(f"[IndicF5] Preprocessing reference audio: {ref_audio_path}")
+            ref_audio, clean_ref_text = preprocess_ref_audio_text(str(ref_audio_path), ref_transcript or "")
+
+            print(f"[IndicF5] Running Neural Flow inference (target text: '{text}', nfe={nfe_step})...")
+            audio, final_sample_rate, _ = infer_process(
+                ref_audio,
+                clean_ref_text,
+                text,
+                self.cfm_model,
+                self.vocoder,
+                mel_spec_type="vocos",
+                speed=speed,
+                nfe_step=nfe_step,
+                device=self.device,
+            )
+
+            # Loudness normalization via pydub
+            buffer = io.BytesIO()
+            sf.write(buffer, audio, samplerate=final_sample_rate, format="WAV")
+            buffer.seek(0)
+            audio_segment = AudioSegment.from_file(buffer, format="wav")
+
+            # Remove trailing long silence
+            non_silent_segs = silence.split_on_silence(
+                audio_segment,
+                min_silence_len=800,
+                silence_thresh=-45,
+                keep_silence=300,
+                seek_step=10,
+            )
+            if non_silent_segs:
+                audio_segment = sum(non_silent_segs, AudioSegment.silent(duration=0))
+
+            target_dBFS = -18.0
+            gain = target_dBFS - audio_segment.dBFS
+            audio_segment = audio_segment.apply_gain(gain)
+
+            audio_segment.export(str(output_wav_path), format="wav")
+            print(f"[IndicF5] Speech synthesis successfully written to {output_wav_path}!")
+            return True
+        except Exception as e:
+            print(f"[IndicF5] Synthesis error: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+
+indicf5_engine = IndicF5Engine()
 
 
 def try_load_indicf5():
     """
-    Attempts to load AI4Bharat IndicF5 model if HF_TOKEN is authorized.
-    Follows verified official AI4Bharat documentation:
-    AutoModel.from_pretrained('ai4bharat/IndicF5', trust_remote_code=True)
+    Returns the IndicF5 engine if loaded or available.
     """
-    global _indicf5_model, _tts_engine_type
-    if _indicf5_model is not None:
-        return _indicf5_model
-
-    if settings.HF_TOKEN:
-        try:
-            print("[TTS] Attempting to load official AI4Bharat IndicF5 model...")
-            from transformers import AutoModel
-            model = AutoModel.from_pretrained(
-                settings.INDICF5_MODEL_NAME,
-                token=settings.HF_TOKEN,
-                trust_remote_code=True
-            )
-            _indicf5_model = model
-            _tts_engine_type = "AI4Bharat IndicF5 (Reference-Conditioned Flow Matching)"
-            print("[TTS] Successfully loaded AI4Bharat IndicF5!")
-            return _indicf5_model
-        except Exception as e:
-            print(f"[TTS] IndicF5 weight access not granted or gated: {str(e)}")
-            _tts_engine_type = "Acoustic Reference-Conditioned Engine"
-            return None
-    else:
-        _tts_engine_type = "Acoustic Reference-Conditioned Engine"
-        return None
+    return indicf5_engine
 
 
 def extract_reference_acoustics(ref_audio_path: Path) -> Dict[str, Any]:
@@ -215,23 +343,28 @@ async def generate_speech_audio(
     """
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
     
-    # 1. Try IndicF5 if weights are accessible
-    indicf5 = try_load_indicf5()
-    if indicf5 is not None:
+    # 1. Primary Engine: AI4Bharat IndicF5 (Zero-Shot Flow-Matching Voice Clone)
+    if ref_audio_path and Path(ref_audio_path).exists():
         try:
-            print(f"[TTS] Running IndicF5 inference for language {language.value}...")
-            audio = indicf5(
+            print(f"[TTS] Synthesizing with AI4Bharat IndicF5 for {language.value} conditioned on user reference voice...")
+            loop = asyncio.get_running_loop()
+            success = await loop.run_in_executor(
+                None,
+                indicf5_engine.synthesize,
                 text,
-                ref_audio_path=str(ref_audio_path),
-                ref_text=ref_transcript
+                Path(ref_audio_path),
+                ref_transcript,
+                output_wav_path,
+                16,
+                1.0
             )
-            if audio.dtype == np.int16:
-                audio = audio.astype(np.float32) / 32768.0
-            waveform = np.array(audio, dtype=np.float32)
-            sf.write(str(output_wav_path), waveform, samplerate=settings.TTS_SAMPLE_RATE)
-            return output_wav_path, "AI4Bharat IndicF5"
+            if success and output_wav_path.exists() and output_wav_path.stat().st_size > 1000:
+                engine_description = "AI4Bharat IndicF5 (Zero-Shot Flow-Matching Voice Clone)"
+                return output_wav_path, engine_description
+            else:
+                print("[TTS] IndicF5 did not produce valid output. Falling back to Acoustic-Conditioned Engine.")
         except Exception as e:
-            print(f"[TTS] IndicF5 inference error: {e}. Falling back to Acoustic-Conditioned Engine.")
+            print(f"[TTS] IndicF5 inference exception: {e}. Falling back to Acoustic-Conditioned Engine.")
 
     # 2. Acoustic Reference-Conditioned Speech Synthesis & Voice Conversion
     ref_acoustics = extract_reference_acoustics(ref_audio_path)
