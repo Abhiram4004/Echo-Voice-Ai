@@ -8,11 +8,13 @@ import {
   FolderArchive,
   Clock,
   Layers,
-  Cpu
+  Cpu,
+  Volume2
 } from 'lucide-react';
 
 import Navbar from './components/Navbar';
 import AudioRecorder from './components/AudioRecorder';
+import VoiceProfilePanel from './components/VoiceProfilePanel';
 import LanguageSelector from './components/LanguageSelector';
 import PipelineProgress from './components/PipelineProgress';
 import TranscriptView from './components/TranscriptView';
@@ -21,7 +23,10 @@ import { SUPPORTED_LANGUAGES } from './constants';
 
 export default function App() {
   const [systemStatus, setSystemStatus] = useState(null);
+  const [sourceLanguage, setSourceLanguage] = useState('auto');
   const [selectedLanguages, setSelectedLanguages] = useState(['tel_Telu']);
+  const [activeProfileId, setActiveProfileId] = useState(null);
+
   const [audioFile, setAudioFile] = useState(null);
   const [audioBlob, setAudioBlob] = useState(null);
   const [consentGiven, setConsentGiven] = useState(true);
@@ -109,7 +114,7 @@ export default function App() {
       return;
     }
     if (selectedLanguages.length === 0) {
-      setErrorMessage('Please select at least one Indic target language.');
+      setErrorMessage('Please select at least one target language.');
       return;
     }
 
@@ -120,7 +125,11 @@ export default function App() {
     const formData = new FormData();
     formData.append('file', audioFile);
     selectedLanguages.forEach((l) => formData.append('languages', l));
+    formData.append('source_language', sourceLanguage);
     formData.append('consent', consentGiven ? 'true' : 'false');
+    if (activeProfileId) {
+      formData.append('voice_profile_id', activeProfileId);
+    }
 
     try {
       const res = await fetch('/api/v1/translate', {
@@ -154,34 +163,31 @@ export default function App() {
           <div className="relative z-10 max-w-3xl space-y-3">
             <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-cyan-950/80 border border-cyan-800/80 text-cyan-300 text-xs font-mono">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Real Deep Learning Speech-to-Speech Engine</span>
+              <span>Multilingual Speech-to-Speech Translation Platform</span>
             </div>
             <h1 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight leading-tight">
-              Voice-Preserved Multilingual Indic Speech Translation
+              Voice-Preserved Speech Translation Across Indic & English
             </h1>
             <p className="text-sm text-slate-300 leading-relaxed">
-              Speak in English. EchoVoice AI performs automatic ASR, Indic neural machine translation,
-              and generates target speech in <span className="text-cyan-400 font-semibold">Telugu</span>,{' '}
-              <span className="text-slate-200">Hindi</span>, <span className="text-slate-200">Tamil</span>, and{' '}
-              <span className="text-slate-200">Malayalam</span>, acoustically conditioned on your voice pitch,
-              prosody, and timbre without typing.
+              Speak naturally in <span className="text-cyan-400 font-semibold">Telugu</span>,{' '}
+              <span className="text-slate-200">Hindi</span>, <span className="text-slate-200">Tamil</span>,{' '}
+              <span className="text-slate-200">Malayalam</span>, or <span className="text-slate-200">English</span>.
+              EchoVoice AI automatically identifies spoken language, translates across languages, and synthesizes target speech
+              conditioned on your genuine voice acoustics without typing.
             </p>
 
             <div className="flex flex-wrap gap-2 pt-2 text-xs text-slate-400">
               <span className="px-2.5 py-1 rounded-md bg-navy-950/80 border border-navy-700">
-                ASR: Whisper
+                ASR: Multilingual Whisper (Auto ID)
               </span>
               <span className="px-2.5 py-1 rounded-md bg-navy-950/80 border border-navy-700">
-                NMT: IndicTrans2 / NLLB-200
+                NMT: NLLB-200 / IndicTrans2 Many-to-Many
               </span>
               <span className="px-2.5 py-1 rounded-md bg-navy-950/80 border border-navy-700">
-                TTS: Acoustic Voice Conditioning
+                TTS: VTLN Formant Warping & Mel Timbre Resynthesis
               </span>
               <span className="px-2.5 py-1 rounded-md bg-navy-950/80 border border-navy-700">
-                Similarity: ECAPA-TDNN
-              </span>
-              <span className="px-2.5 py-1 rounded-md bg-navy-950/80 border border-navy-700">
-                Emotion: CNN-BiLSTM (Log-Mel)
+                Evaluation: ECAPA-TDNN & MFCC
               </span>
             </div>
           </div>
@@ -189,21 +195,33 @@ export default function App() {
 
         {/* Input Pipeline Section */}
         <div className="space-y-6">
+          {/* Voice Profile Enrollment Card */}
+          <VoiceProfilePanel
+            activeProfileId={activeProfileId}
+            onSelectProfile={setActiveProfileId}
+            isProcessing={isProcessing}
+          />
+
+          {/* Audio Input Card with Language Selector */}
           <AudioRecorder
             audioFile={audioFile}
             audioBlob={audioBlob}
             onAudioSelected={handleAudioSelected}
             onClearAudio={handleClearAudio}
+            sourceLanguage={sourceLanguage}
+            onSourceLanguageChange={setSourceLanguage}
             consentGiven={consentGiven}
             onConsentChange={setConsentGiven}
             isProcessing={isProcessing}
           />
 
+          {/* Target Languages Card */}
           <LanguageSelector
             selectedLanguages={selectedLanguages}
             onToggleLanguage={handleToggleLanguage}
             onSelectAll={handleSelectAll}
             onSelectPrimaryOnly={handleSelectPrimaryOnly}
+            sourceLanguage={sourceLanguage}
             isProcessing={isProcessing}
           />
 
@@ -228,7 +246,7 @@ export default function App() {
               {isProcessing ? (
                 <>
                   <RefreshCw className="w-5 h-5 animate-spin text-navy-950" />
-                  <span>Processing Speech Pipeline...</span>
+                  <span>Running Multilingual Speech Pipeline...</span>
                 </>
               ) : (
                 <>
@@ -255,7 +273,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-navy-800 pb-4">
               <div>
                 <h2 className="text-xl font-bold text-white flex items-center space-x-2">
-                  <span>Synthesized Multilingual Outputs</span>
+                  <span>Synthesized Multilingual Speech Outputs</span>
                 </h2>
                 <div className="flex items-center space-x-3 text-xs text-slate-400 mt-1">
                   <span className="flex items-center space-x-1">
@@ -263,7 +281,7 @@ export default function App() {
                     <span>Inference Time: {activeJob.total_processing_time_sec}s</span>
                   </span>
                   <span>•</span>
-                  <span>{Object.keys(activeJob.outputs).length} Indic Languages Synthesized</span>
+                  <span>{Object.keys(activeJob.outputs).length} Language Outputs Generated</span>
                 </div>
               </div>
 
@@ -278,11 +296,13 @@ export default function App() {
               </a>
             </div>
 
-            {/* Source English Ground Truth */}
+            {/* Source Speech Ground Truth & Acoustic Profile */}
             {activeJob.source_transcript && (
               <TranscriptView
                 transcript={activeJob.source_transcript}
                 sourceAnalytics={activeJob.source_analytics}
+                detectedLanguage={activeJob.detected_source_language}
+                detectedConfidence={activeJob.detected_language_confidence}
               />
             )}
 
@@ -297,9 +317,9 @@ export default function App() {
       </main>
 
       <footer className="border-t border-navy-800/80 bg-navy-900/60 py-6 mt-16 text-center text-xs text-slate-500 space-y-1">
-        <p>EchoVoice AI — Multilingual Speech-to-Speech Translation Research Platform</p>
+        <p>EchoVoice AI — Multilingual Speech-to-Speech Translation Platform</p>
         <p className="text-[11px] text-slate-600 font-mono">
-          AI4Bharat IndicTrans2/F5 Candidate • SpeechBrain ECAPA-TDNN • TensorFlow/Keras CNN-BiLSTM
+          Telugu • Hindi • Tamil • Malayalam • English • Voice Identity Preservation
         </p>
       </footer>
     </div>

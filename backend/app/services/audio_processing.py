@@ -27,35 +27,63 @@ def validate_uploaded_audio_file(file: UploadFile) -> str:
 def load_audio_signal(input_path: Union[str, Path], target_sr: int = 16000) -> Tuple[np.ndarray, int]:
     """
     Robust universal audio loader supporting WAV, MP3, M4A, FLAC, OGG, and WebM (Opus/Vorbis).
-    Tries librosa/soundfile first, falls back to PyAV for WebM/Opus without external subprocesses.
+    Tries PyAV first for WebM/OGG or fallback, then librosa/soundfile, then torchaudio.
+    Ensures file descriptors are cleanly closed on Windows.
     """
-    in_str = str(input_path)
+    in_path = Path(input_path)
+    in_str = str(in_path)
+    ext = in_path.suffix.lower()
 
-    # 1. Try standard librosa (soundfile)
+    # 1. For WebM/OGG/AAC/M4A, PyAV handles container demuxing and Opus/Vorbis decoding reliably
+    if ext in {".webm", ".ogg", ".opus", ".m4a", ".aac"}:
+        try:
+            import av
+            container = av.open(in_str)
+            try:
+                audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+                if audio_stream is not None:
+                    resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sr)
+                    frames = []
+                    for frame in container.decode(audio_stream):
+                        for rf in resampler.resample(frame):
+                            frames.append(rf.to_ndarray())
+                    if len(frames) > 0:
+                        y = np.concatenate(frames, axis=1).squeeze().astype(np.float32)
+                        return y, target_sr
+            finally:
+                container.close()
+        except Exception:
+            pass
+
+    # 2. Try standard librosa (soundfile)
     try:
         y, sr = librosa.load(in_str, sr=target_sr, mono=True)
         return y, sr
     except Exception:
         pass
 
-    # 2. Try PyAV (Universal decoder for WebM, Opus, MP4, AAC, etc.)
-    try:
-        import av
-        container = av.open(in_str)
-        audio_stream = next((s for s in container.streams if s.type == "audio"), None)
-        if audio_stream is not None:
-            resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sr)
-            frames = []
-            for frame in container.decode(audio_stream):
-                for rf in resampler.resample(frame):
-                    frames.append(rf.to_ndarray())
-            if len(frames) > 0:
-                y = np.concatenate(frames, axis=1).squeeze().astype(np.float32)
-                return y, target_sr
-    except Exception:
-        pass
+    # 3. Try PyAV as secondary attempt if not tried yet
+    if ext not in {".webm", ".ogg", ".opus", ".m4a", ".aac"}:
+        try:
+            import av
+            container = av.open(in_str)
+            try:
+                audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+                if audio_stream is not None:
+                    resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sr)
+                    frames = []
+                    for frame in container.decode(audio_stream):
+                        for rf in resampler.resample(frame):
+                            frames.append(rf.to_ndarray())
+                    if len(frames) > 0:
+                        y = np.concatenate(frames, axis=1).squeeze().astype(np.float32)
+                        return y, target_sr
+            finally:
+                container.close()
+        except Exception:
+            pass
 
-    # 3. Try torchaudio as fallback
+    # 4. Try torchaudio as fallback
     try:
         import torch
         import torchaudio

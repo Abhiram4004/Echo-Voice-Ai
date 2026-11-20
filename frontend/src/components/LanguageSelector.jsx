@@ -7,6 +7,7 @@ export default function LanguageSelector({
   onToggleLanguage,
   onSelectAll,
   onSelectPrimaryOnly,
+  sourceLanguage,
   isProcessing
 }) {
   return (
@@ -15,10 +16,10 @@ export default function LanguageSelector({
         <div>
           <h2 className="text-lg font-semibold text-white flex items-center space-x-2">
             <Languages className="w-5 h-5 text-cyan-400" />
-            <span>2. Select Indic Target Languages</span>
+            <span>2. Select Target Languages</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Telugu is the primary academic milestone. Multiple languages can be generated simultaneously.
+            Select one or multiple target languages. Speech will be synthesized in your authentic voice.
           </p>
         </div>
 
@@ -30,7 +31,7 @@ export default function LanguageSelector({
             disabled={isProcessing}
             className="px-2.5 py-1 rounded-lg bg-navy-800 text-slate-300 hover:text-cyan-400 hover:bg-navy-700 transition disabled:opacity-50"
           >
-            Telugu Only
+            Telugu Primary
           </button>
           <button
             type="button"
@@ -38,15 +39,17 @@ export default function LanguageSelector({
             disabled={isProcessing}
             className="px-2.5 py-1 rounded-lg bg-navy-800 text-slate-300 hover:text-cyan-400 hover:bg-navy-700 transition disabled:opacity-50"
           >
-            Select All (4)
+            Select All ({SUPPORTED_LANGUAGES.length})
           </button>
         </div>
       </div>
 
       {/* Language Chips Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {SUPPORTED_LANGUAGES.map((lang) => {
           const isSelected = selectedLanguages.includes(lang.id);
+          const isSameAsSource = sourceLanguage !== 'auto' && sourceLanguage === lang.id;
+
           return (
             <button
               key={lang.id}
@@ -71,7 +74,9 @@ export default function LanguageSelector({
                   <span className="font-semibold text-base">{lang.name}</span>
                   <span className="text-sm font-medium text-slate-400">({lang.nativeName})</span>
                 </div>
-                <div className="text-xs text-slate-500 font-mono mt-1">Flores: {lang.id}</div>
+                <div className="text-xs text-slate-500 font-mono mt-1">
+                  {isSameAsSource ? 'Voice Re-synthesis' : `Flores: ${lang.id}`}
+                </div>
               </div>
 
               <div className="mt-4 flex items-center justify-between">

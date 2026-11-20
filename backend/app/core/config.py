@@ -7,14 +7,15 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "output"
 MODELS_DIR = BASE_DIR / "models"
 TEMP_DIR = BASE_DIR / "temp_audio"
+PROFILES_DIR = BASE_DIR / "voice_profiles"
 
-for d in [UPLOAD_DIR, OUTPUT_DIR, MODELS_DIR, TEMP_DIR]:
+for d in [UPLOAD_DIR, OUTPUT_DIR, MODELS_DIR, TEMP_DIR, PROFILES_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
 
 class Settings(BaseModel):
     PROJECT_NAME: str = "EchoVoice AI"
-    VERSION: str = "1.0.0"
+    VERSION: str = "1.1.0"
     API_V1_STR: str = "/api/v1"
     
     # Storage Paths
@@ -23,6 +24,7 @@ class Settings(BaseModel):
     OUTPUT_DIR: Path = OUTPUT_DIR
     MODELS_DIR: Path = MODELS_DIR
     TEMP_DIR: Path = TEMP_DIR
+    PROFILES_DIR: Path = PROFILES_DIR
     
     # Models
     WHISPER_MODEL_SIZE: str = os.getenv("WHISPER_MODEL_SIZE", "tiny")

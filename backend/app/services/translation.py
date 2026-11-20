@@ -1,9 +1,13 @@
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Union
 from pathlib import Path
 import torch
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 from app.core.config import settings
-from app.schemas.models import SupportedLanguage, LANGUAGE_NAMES
+from app.schemas.models import (
+    SupportedLanguage,
+    LANGUAGE_NAMES,
+    resolve_language
+)
 
 _translation_model = None
 _translation_tokenizer = None
@@ -13,8 +17,8 @@ _active_engine_name = None
 def get_translation_engine():
     """
     Lazy loader for neural machine translation.
-    Attempts IndicTrans2 if user has granted access/token,
-    otherwise uses verified open NLLB-200 model with identical FLORES-200 language codes.
+    Uses open NLLB-200 multilingual model with native FLORES-200 codes supporting
+    all directions: English->Indic, Indic->English, and Indic->Indic (Telugu, Hindi, Tamil, Malayalam).
     """
     global _translation_model, _translation_tokenizer, _active_engine_name
     
@@ -23,7 +27,7 @@ def get_translation_engine():
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     
-    # 1. Try IndicTrans2 if configured or if token provided
+    # 1. IndicTrans2 check
     if settings.HF_TOKEN:
         try:
             print(f"[Translation] Attempting to load IndicTrans2: {settings.INDICTRANS2_MODEL_NAME}")
@@ -45,56 +49,91 @@ def get_translation_engine():
         except Exception as e:
             print(f"[Translation] IndicTrans2 not available or gated: {str(e)}. Falling back to NLLB-200.")
 
-    # 2. Open NLLB-200 engine (Verified local inference, identical FLORES-200 codes)
-    print(f"[Translation] Loading NLLB-200 engine: {settings.NLLB_MODEL_NAME} on {device}")
-    tok = AutoTokenizer.from_pretrained(settings.NLLB_MODEL_NAME)
-    model = AutoModelForSeq2SeqLM.from_pretrained(settings.NLLB_MODEL_NAME).to(device)
+    # 2. Multilingual NLLB-200 engine (Try local cache first for instant loading)
+    print(f"[Translation] Loading Multilingual NLLB-200 engine: {settings.NLLB_MODEL_NAME} on {device}")
+    try:
+        tok = AutoTokenizer.from_pretrained(settings.NLLB_MODEL_NAME, local_files_only=True)
+        model = AutoModelForSeq2SeqLM.from_pretrained(settings.NLLB_MODEL_NAME, local_files_only=True).to(device)
+    except Exception:
+        tok = AutoTokenizer.from_pretrained(settings.NLLB_MODEL_NAME)
+        model = AutoModelForSeq2SeqLM.from_pretrained(settings.NLLB_MODEL_NAME).to(device)
     
     _translation_model = model
     _translation_tokenizer = tok
-    _active_engine_name = "NLLB-200 (Meta AI / FLORES-200)"
+    _active_engine_name = "NLLB-200 (Meta AI / FLORES-200 Many-to-Many)"
     print("[Translation] Successfully loaded NLLB-200 engine!")
     
     return _translation_model, _translation_tokenizer, _active_engine_name
 
 
 def translate_text(
-    english_text: str,
-    target_languages: List[SupportedLanguage]
+    source_text: str,
+    source_language: Union[SupportedLanguage, str],
+    target_languages: List[Union[SupportedLanguage, str]]
 ) -> Dict[SupportedLanguage, str]:
     """
-    Translates English input text into requested Indic languages.
+    Translates source text from ANY supported language into ANY requested target languages.
+    Supports:
+        - English -> Telugu, Hindi, Tamil, Malayalam
+        - Telugu, Hindi, Tamil, Malayalam -> English
+        - Indic -> Indic (e.g. Telugu -> Hindi + Tamil)
+        - Same-language (voice-preserving re-synthesis)
+        
     Returns:
         dict mapping SupportedLanguage enum to native-script translated text.
     """
-    if not english_text or not english_text.strip():
-        return {lang: "" for lang in target_languages}
+    if not source_text or not source_text.strip():
+        return {resolve_language(lang) or lang: "" for lang in target_languages}
         
+    # Resolve source language
+    src_enum = resolve_language(str(source_language)) or SupportedLanguage.ENGLISH
+    src_flores = src_enum.value
+    
     model, tokenizer, engine_name = get_translation_engine()
     device = next(model.parameters()).device
     
     translations: Dict[SupportedLanguage, str] = {}
     
-    for tgt_lang in target_languages:
-        try:
-            lang_code = tgt_lang.value
-            inputs = tokenizer(english_text, return_tensors="pt").to(device)
+    for tgt in target_languages:
+        tgt_enum = resolve_language(str(tgt))
+        if not tgt_enum:
+            continue
             
-            forced_bos_token_id = tokenizer.convert_tokens_to_ids(lang_code)
+        tgt_flores = tgt_enum.value
+        
+        # Check for same language: treat as voice-preserving re-synthesis without corrupting text
+        if src_enum == tgt_enum:
+            translations[tgt_enum] = source_text.strip()
+            continue
+            
+        try:
+            # Set source language on NLLB tokenizer
+            tokenizer.src_lang = src_flores
+            inputs = tokenizer(source_text, return_tensors="pt").to(device)
+            
+            forced_bos_token_id = tokenizer.convert_tokens_to_ids(tgt_flores)
+            # Use num_beams=1 or 2 for fast, high-quality CPU inference
+            num_beams = 2 if torch.cuda.is_available() else 1
+            gen_kwargs = {
+                "forced_bos_token_id": forced_bos_token_id,
+                "max_new_tokens": 128,
+                "num_beams": num_beams
+            }
+            if num_beams > 1:
+                gen_kwargs["early_stopping"] = True
+
             with torch.no_grad():
                 generated_tokens = model.generate(
                     **inputs,
-                    forced_bos_token_id=forced_bos_token_id,
-                    max_length=256,
-                    num_beams=4,
-                    early_stopping=True
+                    **gen_kwargs
                 )
                 
             translated = tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)[0].strip()
-            translations[tgt_lang] = translated
+            translations[tgt_enum] = translated
+            print(f"[Translation] {src_enum.value} -> {tgt_enum.value}: '{translated}'")
         except Exception as e:
-            print(f"[Translation Error] Failed translating to {tgt_lang}: {str(e)}")
-            translations[tgt_lang] = f"[Translation Error: {str(e)}]"
+            print(f"[Translation Error] Failed translating {src_enum.value} to {tgt_enum.value}: {str(e)}")
+            translations[tgt_enum] = f"[Translation Error: {str(e)}]"
             
     return translations
 
@@ -104,18 +143,30 @@ class TranslationService:
     def active_engine(self):
         return _active_engine_name
 
-    def translate(self, text: str, target_language: SupportedLanguage) -> Dict[str, Any]:
-        result = translate_text(text, [target_language])
-        translated = result.get(target_language, "")
+    def translate(
+        self,
+        text: str,
+        source_language: Union[SupportedLanguage, str],
+        target_language: Union[SupportedLanguage, str]
+    ) -> Dict[str, Any]:
+        tgt_enum = resolve_language(str(target_language)) or SupportedLanguage.TELUGU
+        result = translate_text(text, source_language, [tgt_enum])
+        translated = result.get(tgt_enum, "")
         return {
             "source_text": text,
-            "target_language": target_language.value,
+            "source_language": getattr(source_language, "value", str(source_language)),
+            "target_language": tgt_enum.value,
             "translated_text": translated,
             "engine": _active_engine_name or "NLLB-200"
         }
 
-    def translate_multi(self, text: str, target_languages: List[SupportedLanguage]) -> Dict[SupportedLanguage, str]:
-        return translate_text(text, target_languages)
+    def translate_multi(
+        self,
+        text: str,
+        source_language: Union[SupportedLanguage, str],
+        target_languages: List[Union[SupportedLanguage, str]]
+    ) -> Dict[SupportedLanguage, str]:
+        return translate_text(text, source_language, target_languages)
 
 
 translation_service = TranslationService()

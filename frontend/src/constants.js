@@ -30,14 +30,31 @@ export const SUPPORTED_LANGUAGES = [
     code: "ml",
     isPrimary: false,
     description: "Malayalam Script"
+  },
+  {
+    id: "eng_Latn",
+    name: "English",
+    nativeName: "English",
+    code: "en",
+    isPrimary: false,
+    description: "Voice-Conditioned English Output"
   }
+];
+
+export const SOURCE_LANGUAGES = [
+  { id: "auto", name: "Auto Detect (AI)", nativeName: "Auto", code: "auto" },
+  { id: "tel_Telu", name: "Telugu", nativeName: "తెలుగు", code: "te" },
+  { id: "hin_Deva", name: "Hindi", nativeName: "हिन्दी", code: "hi" },
+  { id: "tam_Taml", name: "Tamil", nativeName: "தமிழ்", code: "ta" },
+  { id: "mal_Mlym", name: "Malayalam", nativeName: "മലയാളം", code: "ml" },
+  { id: "eng_Latn", name: "English", nativeName: "English", code: "en" }
 ];
 
 export const PIPELINE_STAGES = [
   { key: "audio_validation", label: "VAD & Audio Normalization" },
-  { key: "speech_recognition", label: "Whisper English ASR" },
+  { key: "speech_recognition", label: "Multilingual Whisper Speech Recognition" },
   { key: "voice_reference_prepared", label: "Voice Reference Conditioning" },
-  { key: "translation_and_synthesis", label: "Neural Translation & Speech Synthesis" },
+  { key: "translation_and_synthesis", label: "Many-to-Many Translation & Speech Synthesis" },
   { key: "evaluation_and_analytics", label: "Speaker Similarity & Emotion Analytics" },
   { key: "zip_packaging", label: "All-Languages Package Ready" }
 ];

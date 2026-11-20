@@ -4,18 +4,85 @@ from enum import Enum
 
 
 class SupportedLanguage(str, Enum):
+    ENGLISH = "eng_Latn"
     TELUGU = "tel_Telu"
     HINDI = "hin_Deva"
     TAMIL = "tam_Taml"
     MALAYALAM = "mal_Mlym"
 
 
-LANGUAGE_NAMES = {
-    SupportedLanguage.TELUGU: {"name": "Telugu", "native": "తెలుగు", "code": "te", "edge_voice": "te-IN-MohanNeural"},
-    SupportedLanguage.HINDI: {"name": "Hindi", "native": "हिन्दी", "code": "hi", "edge_voice": "hi-IN-MadhurNeural"},
-    SupportedLanguage.TAMIL: {"name": "Tamil", "native": "தமிழ்", "code": "ta", "edge_voice": "ta-IN-ValluvarNeural"},
-    SupportedLanguage.MALAYALAM: {"name": "Malayalam", "native": "മലയാളം", "code": "ml", "edge_voice": "ml-IN-MidhunNeural"}
+LANGUAGE_NAMES: Dict[SupportedLanguage, Dict[str, str]] = {
+    SupportedLanguage.ENGLISH: {
+        "name": "English",
+        "native": "English",
+        "code": "en",
+        "edge_voice": "en-IN-PrabhatNeural",
+        "edge_voice_female": "en-IN-NeerjaNeural"
+    },
+    SupportedLanguage.TELUGU: {
+        "name": "Telugu",
+        "native": "తెలుగు",
+        "code": "te",
+        "edge_voice": "te-IN-MohanNeural",
+        "edge_voice_female": "te-IN-ShrutiNeural"
+    },
+    SupportedLanguage.HINDI: {
+        "name": "Hindi",
+        "native": "हिन्दी",
+        "code": "hi",
+        "edge_voice": "hi-IN-MadhurNeural",
+        "edge_voice_female": "hi-IN-SwaraNeural"
+    },
+    SupportedLanguage.TAMIL: {
+        "name": "Tamil",
+        "native": "தமிழ்",
+        "code": "ta",
+        "edge_voice": "ta-IN-ValluvarNeural",
+        "edge_voice_female": "ta-IN-PallaviNeural"
+    },
+    SupportedLanguage.MALAYALAM: {
+        "name": "Malayalam",
+        "native": "മലയാളം",
+        "code": "ml",
+        "edge_voice": "ml-IN-MidhunNeural",
+        "edge_voice_female": "ml-IN-SobhanaNeural"
+    }
 }
+
+# ISO code <-> SupportedLanguage lookup tables
+ISO_TO_LANGUAGE: Dict[str, SupportedLanguage] = {
+    "en": SupportedLanguage.ENGLISH,
+    "te": SupportedLanguage.TELUGU,
+    "hi": SupportedLanguage.HINDI,
+    "ta": SupportedLanguage.TAMIL,
+    "ml": SupportedLanguage.MALAYALAM,
+}
+
+LANGUAGE_TO_ISO: Dict[SupportedLanguage, str] = {
+    v: k for k, v in ISO_TO_LANGUAGE.items()
+}
+
+
+def resolve_language(lang_input: str) -> Optional[SupportedLanguage]:
+    """
+    Resolves a string input (Flores code like 'tel_Telu' or ISO code like 'te')
+    into a valid SupportedLanguage enum.
+    """
+    if not lang_input:
+        return None
+    cleaned = lang_input.strip()
+    # Check direct enum value match
+    for l in SupportedLanguage:
+        if l.value.lower() == cleaned.lower():
+            return l
+    # Check ISO code match
+    if cleaned.lower() in ISO_TO_LANGUAGE:
+        return ISO_TO_LANGUAGE[cleaned.lower()]
+    # Check language name match
+    for l, meta in LANGUAGE_NAMES.items():
+        if meta["name"].lower() == cleaned.lower() or meta["native"].lower() == cleaned.lower():
+            return l
+    return None
 
 
 class LanguageInfo(BaseModel):
@@ -24,6 +91,17 @@ class LanguageInfo(BaseModel):
     native_name: str
     code: str
     is_primary: bool = False
+
+
+class VoiceProfileInfo(BaseModel):
+    profile_id: str
+    name: str
+    transcript: str
+    duration_sec: float
+    created_at: float
+    f0_median: float
+    consent_given: bool = True
+    audio_url: str
 
 
 class HealthResponse(BaseModel):
@@ -72,10 +150,14 @@ class LanguageOutput(BaseModel):
     language_id: str
     language_name: str
     translated_text: str
-    audio_url: str
-    sample_rate: int
-    duration_sec: float
-    analytics: AudioAnalytics
+    audio_url: Optional[str] = None
+    sample_rate: int = 24000
+    duration_sec: float = 0.0
+    status: str = "completed"  # completed, failed, unsupported
+    synthesis_model: str = "EchoVoice Voice-Preservation Engine"
+    voice_conditioned: bool = True
+    error: Optional[str] = None
+    analytics: Optional[AudioAnalytics] = None
 
 
 class JobStatus(str, Enum):
@@ -90,6 +172,9 @@ class TranslationJobResponse(BaseModel):
     status: JobStatus
     created_at: float
     updated_at: float
+    source_language: str = "auto"
+    detected_source_language: Optional[str] = None
+    detected_language_confidence: Optional[float] = None
     source_transcript: Optional[str] = None
     source_analytics: Optional[AudioAnalytics] = None
     outputs: Dict[str, LanguageOutput] = Field(default_factory=dict)
@@ -97,3 +182,4 @@ class TranslationJobResponse(BaseModel):
     stages_completed: List[str] = Field(default_factory=list)
     total_processing_time_sec: Optional[float] = None
     voice_consent_given: bool = True
+    voice_profile_id: Optional[str] = None
