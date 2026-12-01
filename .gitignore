@@ -29,11 +29,23 @@ output/
 backend/temp_audio/
 backend/uploads/
 backend/output/
+voice_profiles/
+backend/voice_profiles/
 *.wav
 *.mp3
 *.m4a
 *.ogg
 *.zip
+scripts/docx_unpacked/
+scripts/temp_working.docx
+scripts/test_roundtrip.docx
+scripts/friend_paragraphs.json
+scripts/dump_paragraphs.py
+scripts/find_page_breaks.py
+scripts/view_paragraphs.py
+scripts/check_math_paragraphs.py
+scripts/inspect_equations.py
+scripts/build_exact_6page_report.py
 
 # Deep Learning checkpoints & datasets
 models/

@@ -25,6 +25,7 @@ def get_translation_engine():
     if _translation_model is not None:
         return _translation_model, _translation_tokenizer, _active_engine_name
 
+    torch.set_num_threads(1)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     
     # 1. IndicTrans2 check
@@ -133,7 +134,7 @@ def translate_text(
             print(f"[Translation] {src_enum.value} -> {tgt_enum.value}: '{translated}'")
         except Exception as e:
             print(f"[Translation Error] Failed translating {src_enum.value} to {tgt_enum.value}: {str(e)}")
-            translations[tgt_enum] = f"[Translation Error: {str(e)}]"
+            raise RuntimeError(f"Translation from {src_enum.value} to {tgt_enum.value} failed: {str(e)}")
             
     return translations
 

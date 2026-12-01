@@ -16,6 +16,7 @@ def get_speaker_classifier():
         return _speaker_classifier
         
     try:
+        torch.set_num_threads(1)
         from speechbrain.inference.speaker import EncoderClassifier
         savedir = str(settings.MODELS_DIR / "speechbrain_ecapa")
         _speaker_classifier = EncoderClassifier.from_hparams(

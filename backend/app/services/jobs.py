@@ -84,7 +84,8 @@ class JobManager:
         input_audio_path: str,
         target_languages: List[str],
         source_language: Optional[str] = "auto",
-        voice_profile_id: Optional[str] = None
+        voice_profile_id: Optional[str] = None,
+        **kwargs
     ):
         """
         Asynchronously runs the full EchoVoice AI multilingual pipeline for the given job.
@@ -183,6 +184,8 @@ class JobManager:
                         target_language=lang_enum
                     )
                     translated_text = translation_res["translated_text"]
+                    if not translated_text or not translated_text.strip():
+                        raise ValueError(f"Translation produced empty text for {lang_display_name}")
 
                     # Voice-Conditioned Synthesis
                     logger.info(f"[{job_id}] Synthesizing {lang_display_name} voice conditioned on user reference...")
@@ -227,7 +230,7 @@ class JobManager:
                     job.outputs[lang_enum.value] = LanguageOutput(
                         language_id=lang_enum.value,
                         language_name=lang_display_name,
-                        translated_text="",
+                        translated_text=translated_text if ("translated_text" in locals() and translated_text) else "",
                         audio_url=None,
                         status="failed",
                         synthesis_model="None",

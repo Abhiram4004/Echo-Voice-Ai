@@ -21,6 +21,7 @@ def get_whisper_model():
     """Lazy loader and singleton cache for multilingual Whisper ASR model."""
     global _whisper_model
     if _whisper_model is None:
+        torch.set_num_threads(1)
         device = "cuda" if torch.cuda.is_available() else "cpu"
         print(f"[ASR] Loading Multilingual Whisper model '{settings.WHISPER_MODEL_SIZE}' on device: {device}")
         _whisper_model = whisper.load_model(settings.WHISPER_MODEL_SIZE, device=device)

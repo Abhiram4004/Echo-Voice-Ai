@@ -63,25 +63,43 @@ LANGUAGE_TO_ISO: Dict[SupportedLanguage, str] = {
 }
 
 
-def resolve_language(lang_input: str) -> Optional[SupportedLanguage]:
+def resolve_language(lang_input: Any) -> Optional[SupportedLanguage]:
     """
-    Resolves a string input (Flores code like 'tel_Telu' or ISO code like 'te')
-    into a valid SupportedLanguage enum.
+    Resolves an enum, Flores code ('tel_Telu'), ISO code ('te'), enum member name ('TELUGU'),
+    or display name ('Telugu' / 'తెలుగు') into a valid SupportedLanguage enum.
     """
-    if not lang_input:
+    if lang_input is None:
         return None
-    cleaned = lang_input.strip()
-    # Check direct enum value match
+    if isinstance(lang_input, SupportedLanguage):
+        return lang_input
+        
+    cleaned = str(lang_input).strip()
+    if not cleaned:
+        return None
+        
+    # Handle string representations like 'SupportedLanguage.TELUGU'
+    if "." in cleaned:
+        cleaned = cleaned.split(".")[-1].strip()
+        
+    # 1. Match enum member name (e.g. 'TELUGU', 'ENGLISH')
+    for name, member in SupportedLanguage.__members__.items():
+        if name.lower() == cleaned.lower():
+            return member
+
+    # 2. Check direct enum value match (e.g. 'tel_Telu')
     for l in SupportedLanguage:
         if l.value.lower() == cleaned.lower():
             return l
-    # Check ISO code match
+
+    # 3. Check ISO code match (e.g. 'te', 'hi', 'en', 'ta', 'ml')
     if cleaned.lower() in ISO_TO_LANGUAGE:
         return ISO_TO_LANGUAGE[cleaned.lower()]
-    # Check language name match
+
+    # 4. Check language name or native name match (e.g. 'Telugu', 'తెలుగు')
     for l, meta in LANGUAGE_NAMES.items():
         if meta["name"].lower() == cleaned.lower() or meta["native"].lower() == cleaned.lower():
             return l
+
     return None
 
 
